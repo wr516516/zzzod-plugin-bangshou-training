@@ -59,6 +59,8 @@ class BangshouTrainingApp(ZApplication):
         self._daily_rush_clicked: bool = False
         self._daily_rush_clicked_at: float = 0.0
         self._daily_rush_click_count: int = 0
+        self._rush_dialog_click_count: int = 0
+        self._rush_dialog_clicked_at: float = 0.0
         self._rush_popup_dismissed: bool = False
         self._rush_popup_clicked_at: float = 0.0
         self._rush_fallback_click_count: int = 0
@@ -85,6 +87,8 @@ class BangshouTrainingApp(ZApplication):
         self._daily_rush_clicked = False
         self._daily_rush_clicked_at = 0.0
         self._daily_rush_click_count = 0
+        self._rush_dialog_click_count = 0
+        self._rush_dialog_clicked_at = 0.0
         self._rush_popup_dismissed = False
         self._rush_popup_clicked_at = 0.0
         self._rush_fallback_click_count = 0
@@ -436,6 +440,25 @@ class BangshouTrainingApp(ZApplication):
                 self._rush_popup_clicked_at = now
                 log.info(f'关闭高压速通弹窗：{word} @ ({hit.center.x}, {hit.center.y})')
                 return self.round_retry(f'已点击{word}', wait=sc.WAIT_POPUP)
+
+        # 1.5 「每日速通详情」弹窗（点击页面「每日速通」后弹出）：需再点弹窗右下角「每日速通」执行
+        if any(kw in joined for kw in sc.KEYWORDS_RUSH_DIALOG):
+            since_click = now - self._rush_dialog_clicked_at
+            if self._rush_dialog_click_count >= 3 and since_click > 3.0:
+                path = self.save_screenshot(prefix='rush_dialog')
+                return self.round_fail(f'每日速通详情弹窗点击无响应，截图：{path}')
+            if self._rush_dialog_click_count > 0 and since_click < 3.0:
+                return self.round_retry('等待每日速通详情弹窗响应', wait=sc.RETRY_WAIT)
+            point = self._find_text_center_exact(
+                screen, sc.KEYWORD_DAILY_RUSH, sc.RUSH_DIALOG_BTN_RECT
+            )
+            if point is None:
+                point = sc.RUSH_DIALOG_BTN_FALLBACK_POINT
+            self.ctx.controller.click(point)
+            self._rush_dialog_click_count += 1
+            self._rush_dialog_clicked_at = now
+            log.info(f'点击每日速通详情弹窗「每日速通」：({point.x}, {point.y})')
+            return self.round_retry('已点击详情弹窗每日速通', wait=sc.WAIT_CLICK_CLAIM)
 
         on_rush_page = sc.KEYWORD_DAILY_RUSH in joined or '开始测试' in joined
 

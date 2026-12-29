@@ -48,6 +48,11 @@ KEYWORDS_HIGH_PAGE: tuple[str, ...] = ('每日速通', '开始测试', '历史�
 RUSH_BTN_RECT: Rect = Rect(1350, 1000, 1540, 1065)
 # 底部状态区（徽标 + 「每日速通」「开始测试」两个按钮）
 RUSH_BOTTOM_AREA: Rect = Rect(1280, 940, 1820, 1075)
+# 点击页面「每日速通」后弹出的「每日速通详情」弹窗（测试进度/奖励预览/每日剩余次数）
+KEYWORDS_RUSH_DIALOG: tuple[str, ...] = ('每日速通详情', '每日剩余次数', '奖励预览')
+# 弹窗内右下角「每日速通」按钮（实机 1920x1080 文字 1034,852 ~ 1155,887，中心 1094,869）
+RUSH_DIALOG_BTN_RECT: Rect = Rect(960, 825, 1220, 915)
+RUSH_DIALOG_BTN_FALLBACK_POINT: Point = Point(1094, 869)
 # 未速通徽标：该文字消失才算速通完成
 KEYWORD_RUSH_PENDING: str = '今日未速通'
 KEYWORD_RUSH_DONE: str = '今日已速通'
