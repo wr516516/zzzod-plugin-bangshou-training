@@ -1,10 +1,11 @@
-"""集训收益领取的实机标定值（1920x1080 基准）。
+"""集训收益领取 + 高压测试每日速通的实机标定值（1920x1080 基准）。
 
 坐标来源：
-- 快捷手册-目标页：用户提供的 1920x1080 实机截图
-  「目标」TAB → 研究历程 → 集训效率卡片（卡片底部有「集训收益已满」徽标 + 「前往」按钮）
-- 邦手等级页：实机 2560x1440 截图按 1920x1080 等比缩放后标定
+- 快捷手册-目标页：实机 2560x1440 截图按 1920x1080 等比缩放后标定
+  「目标」TAB → 研究历程 → 左卡「集训效率」、右卡「高压测试」
+- 邦手等级页：实机截图标定
   标题「邦手」等级、左侧「集训效率」、右侧奖励栏「前往获取 / 集训收益已满 / 领取收益」
+- 领取弹窗：实机截图标定，标题「获得」+ 道具「天才的完美特调」+ 底部「确认」按钮（文字中心约 979,727）
 """
 
 from one_dragon.base.geometry.point import Point
@@ -27,6 +28,21 @@ KEYWORD_RESEARCH_TAB: str = '研究历程'
 # 判断集训卡片是否出现在当前页签
 KEYWORDS_TARGET_CARD: tuple[str, ...] = ('集训效率', '集训收益已满', '累计时长')
 
+# ─── 快捷手册-目标：高压测试卡片 ──────────────────────────────
+# 右卡范围（标题「高压测试」→ 奖励图标 → 底部「前往」）
+HIGH_CARD_RECT: Rect = Rect(1265, 490, 1595, 950)
+# 右卡底部「前往」按钮范围
+HIGH_GO_BTN_RECT: Rect = Rect(1400, 845, 1550, 912)
+HIGH_GO_FALLBACK_POINT: Point = Point(1474, 879)
+KEYWORD_HIGH_TITLE: str = '高压测试'
+KEYWORD_HIGH_NOT_RUSHED: str = '今日未速通'
+KEYWORD_HIGH_RUSHED: str = '今日已速通'
+
+# ─── 高压测试页 ───────────────────────────────────────────────
+# 点击卡片「前往」后进入的页面，通过「每日速通」按钮文字定位
+KEYWORD_DAILY_RUSH: str = '每日速通'
+KEYWORDS_HIGH_PAGE: tuple[str, ...] = ('每日速通', '开始测试', '历史最佳积分')
+
 # ─── 邦手等级页 ───────────────────────────────────────────────
 KEYWORD_BS_TITLE: str = '等级'
 KEYWORD_BS_EFFICIENCY: str = '集训效率'
@@ -41,8 +57,9 @@ BS_FULL_BADGE_AREA: Rect = Rect(1540, 780, 1760, 838)
 # 前往获取按钮（好棒邦奖章进度下方）
 BS_GO_GET_AREA: Rect = Rect(1500, 630, 1790, 705)
 
-# ─── 领取后可能出现的弹窗 ─────────────────────────────────────
-# 这些关键词出现时说明有确认/结算弹窗，需要点击关闭后才能验证领取结果
+# ─── 弹窗（领取收益 / 每日速通 共用）──────────────────────────
+# 「获得」结算弹窗没有 ESC 返回，必须点击底部「确认」按钮
+KEYWORD_POPUP_REWARD: str = '获得'
 POPUP_DISMISS_KEYWORDS: tuple[str, ...] = ('确认', '确定', '点击空白处')
 # 弹窗出现「点击空白处」提示时，点击界面中下方的空白处关闭
 POPUP_BLANK_POINT: Point = Point(960, 980)
@@ -50,6 +67,7 @@ POPUP_BLANK_POINT: Point = Point(960, 980)
 UNKNOWN_FALLBACK_POINT: Point = Point(960, 940)
 
 # ─── 等待时间（秒）────────────────────────────────────────────
-WAIT_CLICK_GO: float = 1.5
-WAIT_CLICK_CLAIM: float = 1.5
+WAIT_CLICK_GO: float = 1.6
+WAIT_CLICK_CLAIM: float = 1.2
+WAIT_POPUP: float = 0.9
 RETRY_WAIT: float = 1.0

@@ -29,3 +29,12 @@ class BangshouTrainingConfig(ApplicationConfig):
     @claim_only_when_full.setter
     def claim_only_when_full(self, new_value: bool) -> None:
         self.update('claim_only_when_full', bool(new_value))
+
+    @property
+    def auto_high_pressure_rush(self) -> bool:
+        """领完集训收益后，目标页「高压测试」显示今日未速通时自动点「每日速通」。默认开启。"""
+        return bool(self.get('auto_high_pressure_rush', True))
+
+    @auto_high_pressure_rush.setter
+    def auto_high_pressure_rush(self, new_value: bool) -> None:
+        self.update('auto_high_pressure_rush', bool(new_value))

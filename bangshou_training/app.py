@@ -1,11 +1,15 @@
-"""集训收益领取。
+"""集训收益领取 + 高压测试每日速通。
 
 流程：
 1. 回到大世界 → 快捷手册-目标 → 检查「集训效率」卡片是否显示「集训收益已满」
-2. 已满：点卡片底部「前往」→ 进入「邦手等级」页 → 点「领取收益」→ 关闭奖励弹窗
-3. 返回大世界
+2. 已满：点卡片底部「前往」→ 进入「邦手等级」页 → 点「领取收益」→ 弹出「获得」窗口后点「确认」
+   → 返回快捷手册-目标
+3. 检查「高压测试」卡片：显示「今日未速通」/「今日已速通 0/1」时点「前往」→ 高压测试页
+   → 点「每日速通」→ 弹出「获得」窗口后点「确认」
+4. 返回大世界
 
 收益未满时默认跳过（配置 claim_only_when_full），避免把没攒满的收益提前领走。
+高压测试每日速通默认执行（配置 auto_high_pressure_rush）。
 """
 
 from __future__ import annotations
@@ -33,7 +37,7 @@ if TYPE_CHECKING:
 
 
 class BangshouTrainingApp(ZApplication):
-    """自动领取集训收益（快捷手册-目标 → 邦手等级 → 领取收益）。"""
+    """自动领取集训收益，并完成高压测试每日速通。"""
 
     def __init__(self, ctx: ZContext, instance_idx: int | None = None, group_id: str | None = None) -> None:
         ZApplication.__init__(
@@ -51,6 +55,10 @@ class BangshouTrainingApp(ZApplication):
         self._claim_click_count: int = 0
         self._fallback_click_count: int = 0
         self._research_tab_clicks: int = 0
+        # 高压速通状态
+        self._daily_rush_clicked: bool = False
+        self._daily_rush_clicked_at: float = 0.0
+        self._rush_fallback_click_count: int = 0
 
     def handle_init(self) -> None:
         ZApplication.handle_init(self)
@@ -63,14 +71,17 @@ class BangshouTrainingApp(ZApplication):
                 instance_idx=idx,
                 group_id=group_id,
             )
-        self._reset_claim_state()
+        self._reset_state()
 
-    def _reset_claim_state(self) -> None:
+    def _reset_state(self) -> None:
         self._claim_clicked = False
         self._claim_clicked_at = 0.0
         self._claim_click_count = 0
         self._fallback_click_count = 0
         self._research_tab_clicks = 0
+        self._daily_rush_clicked = False
+        self._daily_rush_clicked_at = 0.0
+        self._rush_fallback_click_count = 0
 
     # ─── OCR 小工具 ──────────────────────────────────────────
 
@@ -90,7 +101,7 @@ class BangshouTrainingApp(ZApplication):
         return None
 
     def _try_dismiss_popup(self, screen: ndarray) -> str | None:
-        """领取后出现确认/结算弹窗时点掉它，返回命中的关键词。"""
+        """出现「获得」结算/确认弹窗时点掉它，返回命中的关键词。"""
         for word in sc.POPUP_DISMISS_KEYWORDS:
             point = self._find_text_center(screen, word, None, percent=0.75)
             if point is None:
@@ -107,6 +118,11 @@ class BangshouTrainingApp(ZApplication):
             return self.config.claim_only_when_full
         return True
 
+    def _auto_high_pressure_rush(self) -> bool:
+        if self.config is not None:
+            return self.config.auto_high_pressure_rush
+        return True
+
     def _is_level_screen_by_ocr(self, screen: ndarray) -> bool:
         """不依赖画面匹配，用邦手等级页的专属文案兜底判断。"""
         if self._find_text_center(screen, sc.KEYWORD_BS_CLAIM, sc.BS_CLAIM_AREA, percent=0.7) is not None:
@@ -115,11 +131,22 @@ class BangshouTrainingApp(ZApplication):
             return True
         return self._find_text_center(screen, sc.KEYWORD_BS_GO_GET, sc.BS_GO_GET_AREA, percent=0.7) is not None
 
+    def _switch_research_tab(self, screen: ndarray) -> bool:
+        """目标页可能停留在左侧「布连邦」页签，切回「研究历程」。"""
+        if self._research_tab_clicks >= 2:
+            return False
+        tab_point = self._find_text_center(screen, sc.KEYWORD_RESEARCH_TAB, None, percent=0.7)
+        if tab_point is None:
+            return False
+        self._research_tab_clicks += 1
+        self.ctx.controller.click(tab_point)
+        return True
+
     # ─── 节点 ─────────────────────────────────────────────────
 
     @operation_node(name='识别初始画面', is_start_node=True)
     def check_initial(self) -> OperationRoundResult:
-        self._reset_claim_state()
+        self._reset_state()
         screen = self.last_screenshot
         if screen is not None:
             current = self.check_and_update_current_screen(
@@ -157,13 +184,8 @@ class BangshouTrainingApp(ZApplication):
             any(str_utils.find_by_lcs(kw, t, percent=0.7) for kw in sc.KEYWORDS_TARGET_CARD)
             for t in texts
         )
-        if not card_visible and self._research_tab_clicks < 2:
-            # 目标页可能停留在左侧「布连邦」页签，切回「研究历程」再检查
-            tab_point = self._find_text_center(screen, sc.KEYWORD_RESEARCH_TAB, None, percent=0.7)
-            if tab_point is not None:
-                self._research_tab_clicks += 1
-                self.ctx.controller.click(tab_point)
-                return self.round_retry('切换到研究历程页签', wait=1.0)
+        if not card_visible and self._switch_research_tab(screen):
+            return self.round_retry('切换到研究历程页签', wait=1.0)
 
         is_full = self._find_text_center(
             screen, sc.KEYWORD_INCOME_FULL, sc.TARGET_CARD_RECT, percent=0.7
@@ -212,17 +234,17 @@ class BangshouTrainingApp(ZApplication):
 
     @node_from(from_name='识别初始画面', status='已在邦手等级')
     @node_from(from_name='等待邦手等级', status='已进入邦手等级')
-    @operation_node(name='领取收益', node_max_retry_times=15)
+    @operation_node(name='领取收益', node_max_retry_times=20)
     def claim_income(self) -> OperationRoundResult:
         screen = self.last_screenshot
         now = time.time()
 
-        # 1. 领取后若出现确认/结算弹窗，先点掉
+        # 1. 领取后若出现「获得」弹窗，点「确认」关闭
         if self._claim_clicked:
             dismissed = self._try_dismiss_popup(screen)
             if dismissed is not None:
                 log.info(f'关闭领取弹窗：{dismissed}')
-                return self.round_retry(f'已点击{dismissed}', wait=1.0)
+                return self.round_retry(f'已点击{dismissed}', wait=sc.WAIT_POPUP)
 
         current = self.check_and_update_current_screen(
             screen, screen_name_list=[sc.SCREEN_NAME_LEVEL]
@@ -277,9 +299,118 @@ class BangshouTrainingApp(ZApplication):
 
         return self.round_retry(f'等待邦手等级画面({current})', wait=sc.RETRY_WAIT)
 
-    @node_from(from_name='检查集训收益', status='收益未满')
     @node_from(from_name='领取收益', status='领取成功')
     @node_from(from_name='领取收益', status='无可领取')
+    @operation_node(name='返回快捷手册', node_max_retry_times=10)
+    def back_to_compendium(self) -> OperationRoundResult:
+        screen = self.last_screenshot
+        current = self.check_and_update_current_screen(
+            screen, screen_name_list=[sc.SCREEN_NAME_COMPENDIUM_TARGET]
+        )
+        if current == sc.SCREEN_NAME_COMPENDIUM_TARGET:
+            return self.round_success('已在快捷手册')
+        return self.round_by_goto_screen(
+            screen_name=sc.SCREEN_NAME_COMPENDIUM_TARGET,
+            success_wait=1.0,
+            retry_wait=sc.RETRY_WAIT,
+        )
+
+    @node_from(from_name='检查集训收益', status='收益未满')
+    @node_from(from_name='返回快捷手册', status='已在快捷手册')
+    @operation_node(name='检查高压测试', node_max_retry_times=5)
+    def check_high_pressure(self) -> OperationRoundResult:
+        if not self._auto_high_pressure_rush():
+            log.info('已关闭高压测试每日速通，跳过')
+            return self.round_success('跳过高压')
+
+        screen = self.last_screenshot
+        if screen is None:
+            return self.round_retry('截图失败', wait=sc.RETRY_WAIT)
+
+        texts = self._ocr_texts(screen, sc.HIGH_CARD_RECT)
+        log.info(f'高压测试卡片 OCR：{texts}')
+        if not texts and self._switch_research_tab(screen):
+            return self.round_retry('切换到研究历程页签', wait=1.0)
+
+        joined = ' '.join(texts)
+        need_rush = (sc.KEYWORD_HIGH_NOT_RUSHED in joined
+                     or (sc.KEYWORD_HIGH_RUSHED in joined and '0/1' in joined))
+        done = sc.KEYWORD_HIGH_RUSHED in joined and '1/1' in joined
+        if need_rush:
+            return self.round_success('需速通')
+        if done:
+            log.info('高压测试今日已速通，跳过')
+            return self.round_success('已速通')
+        log.warning(f'未识别到高压测试卡片状态，跳过：{texts}')
+        return self.round_success('跳过高压')
+
+    @node_from(from_name='检查高压测试', status='需速通')
+    @operation_node(name='点击高压前往', node_max_retry_times=5)
+    def click_high_go(self) -> OperationRoundResult:
+        screen = self.last_screenshot
+        point = self._find_text_center(
+            screen, sc.KEYWORD_GO, sc.HIGH_GO_BTN_RECT, percent=0.7
+        )
+        if point is None:
+            log.warning('未识别到高压测试卡片「前往」文字，使用标定坐标兜底')
+            point = sc.HIGH_GO_FALLBACK_POINT
+        self.ctx.controller.click(point)
+        return self.round_success('已点击高压前往', wait=sc.WAIT_CLICK_GO)
+
+    @node_from(from_name='点击高压前往')
+    @operation_node(name='等待高压测试页', node_max_retry_times=25)
+    def wait_high_screen(self) -> OperationRoundResult:
+        screen = self.last_screenshot
+        if self._find_text_center(screen, sc.KEYWORD_DAILY_RUSH, None, percent=0.75) is not None:
+            return self.round_success('已进入高压测试', wait=0.4)
+
+        result = self.round_by_find_and_click_area(
+            screen, '快捷手册', '传送确认',
+            pre_delay=0.2, success_wait=1.2,
+        )
+        if result.is_success:
+            return self.round_retry('已点击传送确认', wait=1.2)
+
+        return self.round_retry('等待进入高压测试页', wait=sc.RETRY_WAIT)
+
+    @node_from(from_name='等待高压测试页', status='已进入高压测试')
+    @operation_node(name='点击每日速通', node_max_retry_times=5)
+    def click_daily_rush(self) -> OperationRoundResult:
+        screen = self.last_screenshot
+        point = self._find_text_center(screen, sc.KEYWORD_DAILY_RUSH, None, percent=0.75)
+        if point is None:
+            return self.round_retry('未识别到「每日速通」按钮', wait=sc.RETRY_WAIT)
+        self.ctx.controller.click(point)
+        self._daily_rush_clicked = True
+        self._daily_rush_clicked_at = time.time()
+        return self.round_success('已点击每日速通', wait=sc.WAIT_CLICK_CLAIM)
+
+    @node_from(from_name='点击每日速通', status='已点击每日速通')
+    @operation_node(name='处理每日速通结果', node_max_retry_times=25)
+    def handle_rush_result(self) -> OperationRoundResult:
+        screen = self.last_screenshot
+        now = time.time()
+
+        dismissed = self._try_dismiss_popup(screen)
+        if dismissed is not None:
+            log.info(f'关闭高压速通弹窗：{dismissed}')
+            return self.round_retry(f'已点击{dismissed}', wait=sc.WAIT_POPUP)
+
+        # 回到高压测试页（重新看到「每日速通」按钮）说明速通奖励已处理完
+        if self._find_text_center(screen, sc.KEYWORD_DAILY_RUSH, None, percent=0.75) is not None:
+            return self.round_success('每日速通完成', wait=0.5)
+
+        if now - self._daily_rush_clicked_at < 2:
+            return self.round_retry('等待每日速通结果', wait=sc.RETRY_WAIT)
+        if self._rush_fallback_click_count < 3:
+            self._rush_fallback_click_count += 1
+            self.ctx.controller.click(sc.POPUP_BLANK_POINT)
+            return self.round_retry('未识别画面，点击空白尝试继续', wait=sc.RETRY_WAIT)
+        return self.round_fail('每日速通后出现未识别画面')
+
+    @node_from(from_name='检查高压测试', status='已速通')
+    @node_from(from_name='检查高压测试', status='跳过高压')
+    @node_from(from_name='处理每日速通结果', status='每日速通完成')
     @operation_node(name='返回大世界', node_max_retry_times=3)
     def back_to_world(self) -> OperationRoundResult:
         op = BackToNormalWorld(self.ctx)
