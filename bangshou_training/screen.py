@@ -42,6 +42,12 @@ KEYWORD_HIGH_RUSHED: str = '今日已速通'
 # 点击卡片「前往」后进入的页面，通过「每日速通」按钮文字定位
 KEYWORD_DAILY_RUSH: str = '每日速通'
 KEYWORDS_HIGH_PAGE: tuple[str, ...] = ('每日速通', '开始测试', '历史最佳积分')
+# 高压测试页底部「每日速通」按钮区域（含上方「今日未速通」徽标，实测 1920 基准约 1320~1600 x 945~1070）
+RUSH_BUTTON_AREA: Rect = Rect(1320, 945, 1600, 1070)
+# 未速通徽标：该文字消失才算速通完成
+KEYWORD_RUSH_PENDING: str = '今日未速通'
+# 目标页的高压卡片特征词（速通后自动退回目标页时用于判断）
+KEYWORD_TARGET_RESEARCH_TAB: str = '研究历程'
 
 # ─── 邦手等级页 ───────────────────────────────────────────────
 KEYWORD_BS_TITLE: str = '等级'
