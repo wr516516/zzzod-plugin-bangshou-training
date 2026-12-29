@@ -22,6 +22,8 @@ TARGET_CARD_RECT: Rect = Rect(497, 483, 905, 930)
 TARGET_GO_BTN_RECT: Rect = Rect(520, 845, 830, 910)
 TARGET_GO_FALLBACK_POINT: Point = Point(674, 875)
 KEYWORD_INCOME_FULL: str = '集训收益已满'
+# 邦手等级满后，累计时长转换的「邦邦模组」奖励也可领取（同一张集训效率卡片上的徽标）
+KEYWORD_MODULE_CLAIMABLE: str = '邦邦模组可领取'
 KEYWORD_GO: str = '前往'
 # 左侧「研究历程」页签（目标页可能停留在「布连邦」页签）
 KEYWORD_RESEARCH_TAB: str = '研究历程'
@@ -50,6 +52,8 @@ RUSH_BTN_RECT: Rect = Rect(1350, 1000, 1540, 1065)
 RUSH_BOTTOM_AREA: Rect = Rect(1280, 940, 1820, 1075)
 # 点击页面「每日速通」后弹出的「每日速通详情」弹窗（测试进度/奖励预览/每日剩余次数）
 KEYWORDS_RUSH_DIALOG: tuple[str, ...] = ('每日速通详情', '每日剩余次数', '奖励预览')
+# 弹窗提示「今日已领取全部速通奖励，无法再次进行速通」/ 每日剩余次数:0 → 本次速通已完成
+KEYWORDS_RUSH_CLAIMED: tuple[str, ...] = ('已领取全部速通奖励', '无法再次进行速通')
 # 弹窗内右下角「每日速通」按钮（实机 1920x1080 文字 1034,852 ~ 1155,887，中心 1094,869）
 RUSH_DIALOG_BTN_RECT: Rect = Rect(960, 825, 1220, 915)
 RUSH_DIALOG_BTN_FALLBACK_POINT: Point = Point(1094, 869)
@@ -63,13 +67,19 @@ KEYWORD_TARGET_RESEARCH_TAB: str = '研究历程'
 KEYWORD_BS_TITLE: str = '等级'
 KEYWORD_BS_EFFICIENCY: str = '集训效率'
 KEYWORD_BS_CLAIM: str = '领取收益'
+KEYWORD_BS_CLAIM_MODULE: str = '领取模组'
+KEYWORD_BS_CLAIM_GENERIC: str = '领取'
 KEYWORD_BS_GO_GET: str = '前往获取'
 KEYWORD_BS_FULL: str = '集训收益已满'
 
 # 领取收益按钮（右侧奖励栏底部）
 BS_CLAIM_AREA: Rect = Rect(1500, 840, 1790, 912)
+# 领取按钮（放宽：兼容「领取模组」等其它领取按钮出现在右栏附近）
+BS_CLAIM_AREA_WIDE: Rect = Rect(1450, 680, 1920, 1010)
 # 收益已满徽标（领取收益按钮正上方）
 BS_FULL_BADGE_AREA: Rect = Rect(1540, 780, 1760, 838)
+# 可领取徽标（放宽：集训收益已满 / 邦邦模组可领取 / 其它可领取提示）
+BS_BADGE_AREA_WIDE: Rect = Rect(1450, 740, 1900, 845)
 # 前往获取按钮（好棒邦奖章进度下方）
 BS_GO_GET_AREA: Rect = Rect(1500, 630, 1790, 705)
 

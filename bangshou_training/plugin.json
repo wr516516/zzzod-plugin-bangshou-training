@@ -1,8 +1,8 @@
 {
   "id": "bangshou_training",
   "name": "集训收益领取",
-  "version": "0.2.4",
-  "versionCode": 6,
+  "version": "0.2.8",
+  "versionCode": 10,
   "author": {
     "name": "本地开发"
   },

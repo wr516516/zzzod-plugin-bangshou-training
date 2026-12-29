@@ -61,6 +61,8 @@ class BangshouTrainingApp(ZApplication):
         self._daily_rush_click_count: int = 0
         self._rush_dialog_click_count: int = 0
         self._rush_dialog_clicked_at: float = 0.0
+        self._rush_claimed: bool = False
+        self._rush_close_count: int = 0
         self._rush_popup_dismissed: bool = False
         self._rush_popup_clicked_at: float = 0.0
         self._rush_fallback_click_count: int = 0
@@ -89,6 +91,8 @@ class BangshouTrainingApp(ZApplication):
         self._daily_rush_click_count = 0
         self._rush_dialog_click_count = 0
         self._rush_dialog_clicked_at = 0.0
+        self._rush_claimed = False
+        self._rush_close_count = 0
         self._rush_popup_dismissed = False
         self._rush_popup_clicked_at = 0.0
         self._rush_fallback_click_count = 0
@@ -141,11 +145,27 @@ class BangshouTrainingApp(ZApplication):
             return self.config.auto_high_pressure_rush
         return True
 
+    def _find_bs_claim_point(self, screen: ndarray) -> Point | None:
+        """邦手等级页右栏的领取按钮：领取收益 / 领取模组 / 其它「领取」按钮。
+
+        只在右栏宽区域里找，避免命中左栏说明文字里的「领取收益」。
+        """
+        for keyword in (sc.KEYWORD_BS_CLAIM, sc.KEYWORD_BS_CLAIM_MODULE, sc.KEYWORD_BS_CLAIM_GENERIC):
+            point = self._find_text_center_exact(screen, keyword, sc.BS_CLAIM_AREA_WIDE)
+            if point is not None:
+                return point
+        return None
+
+    def _bs_claimable_badge(self, screen: ndarray) -> bool:
+        """右栏是否有可领取徽标（集训收益已满 / 邦邦模组可领取等）。"""
+        texts = self._ocr_texts(screen, sc.BS_BADGE_AREA_WIDE)
+        return any(('已满' in t or '可领取' in t or '邦邦模组' in t) for t in texts)
+
     def _is_level_screen_by_ocr(self, screen: ndarray) -> bool:
         """不依赖画面匹配，用邦手等级页的专属文案兜底判断。"""
-        if self._find_text_center(screen, sc.KEYWORD_BS_CLAIM, sc.BS_CLAIM_AREA, percent=0.7) is not None:
+        if self._find_bs_claim_point(screen) is not None:
             return True
-        if self._find_text_center(screen, sc.KEYWORD_BS_FULL, sc.BS_FULL_BADGE_AREA, percent=0.7) is not None:
+        if self._bs_claimable_badge(screen):
             return True
         return self._find_text_center(screen, sc.KEYWORD_BS_GO_GET, sc.BS_GO_GET_AREA, percent=0.7) is not None
 
@@ -205,7 +225,9 @@ class BangshouTrainingApp(ZApplication):
         if not card_visible and self._switch_research_tab(screen):
             return self.round_retry('切换到研究历程页签', wait=1.0)
 
-        is_full = self._find_text_center(
+        is_full = any(
+            ('集训收益已满' in t or '邦邦模组' in t or '可领取' in t) for t in texts
+        ) or self._find_text_center(
             screen, sc.KEYWORD_INCOME_FULL, sc.TARGET_CARD_RECT, percent=0.7
         ) is not None
         if is_full:
@@ -267,42 +289,39 @@ class BangshouTrainingApp(ZApplication):
         current = self.check_and_update_current_screen(
             screen, screen_name_list=[sc.SCREEN_NAME_LEVEL]
         )
-        claim_point = self._find_text_center(
-            screen, sc.KEYWORD_BS_CLAIM, sc.BS_CLAIM_AREA, percent=0.7
-        )
-        full = self._find_text_center(
-            screen, sc.KEYWORD_BS_FULL, sc.BS_FULL_BADGE_AREA, percent=0.7
-        ) is not None
+        claim_point = self._find_bs_claim_point(screen)
+        full = self._bs_claimable_badge(screen)
         on_level = (current == sc.SCREEN_NAME_LEVEL or claim_point is not None
                     or full or self._is_level_screen_by_ocr(screen))
 
         if on_level:
-            full_texts = self._ocr_texts(screen, sc.BS_FULL_BADGE_AREA)
-
+            joined_texts = ' '.join(self._ocr_texts(screen))
+            # 奖励领完后页面会显示「累计时长：…（暂无收益）」且领取按钮置灰（按钮文字仍在）
+            no_income = ('暂无收益' in joined_texts) or ('无可领取' in joined_texts)
             if not self._claim_clicked:
-                if not full and claim_point is None:
-                    log.info(f'邦手等级页没有可领取的收益，徽标 OCR：{full_texts}')
+                if claim_point is None or no_income:
+                    log.info(f'邦手等级页没有可领取的收益，右栏 OCR：{self._ocr_texts(screen, sc.BS_CLAIM_AREA_WIDE)} 徽标 OCR：{self._ocr_texts(screen, sc.BS_BADGE_AREA_WIDE)}')
                     return self.round_success('无可领取', wait=0.5)
-                point = claim_point if claim_point is not None else sc.BS_CLAIM_AREA.center
-                self.ctx.controller.click(point)
+                log.info(f'点击领取按钮：({claim_point.x}, {claim_point.y})')
+                self.ctx.controller.click(claim_point)
                 self._claim_clicked = True
                 self._claim_clicked_at = now
                 self._claim_click_count += 1
-                return self.round_retry('已点击领取收益', wait=sc.WAIT_CLICK_CLAIM)
+                return self.round_retry('已点击领取按钮', wait=sc.WAIT_CLICK_CLAIM)
 
-            # 已点过领取：徽标消失说明领取成功
-            if not full:
+            # 已点过领取：页面出现「暂无收益」说明奖励已领完（领取按钮会保留但已置灰）
+            if no_income:
                 return self.round_success('领取成功', wait=1.0)
 
             elapsed = now - self._claim_clicked_at
             if elapsed > 12:
-                return self.round_fail('领取收益后仍显示「集训收益已满」')
+                return self.round_fail('领取后仍显示可领取徽标/按钮')
             if self._claim_click_count < 3 and elapsed > 4:
                 point = claim_point if claim_point is not None else sc.BS_CLAIM_AREA.center
                 self.ctx.controller.click(point)
                 self._claim_click_count += 1
                 self._claim_clicked_at = now
-                return self.round_retry('重新点击领取收益', wait=sc.WAIT_CLICK_CLAIM)
+                return self.round_retry('重新点击领取按钮', wait=sc.WAIT_CLICK_CLAIM)
             return self.round_retry('等待领取结果', wait=sc.RETRY_WAIT)
 
         # 2. 已点过领取但画面不是邦手等级：可能是全屏获得奖励动画/过渡画面
@@ -327,11 +346,21 @@ class BangshouTrainingApp(ZApplication):
         )
         if current == sc.SCREEN_NAME_COMPENDIUM_TARGET:
             return self.round_success('已在快捷手册')
-        return self.round_by_goto_screen(
+        result = self.round_by_goto_screen(
             screen_name=sc.SCREEN_NAME_COMPENDIUM_TARGET,
             success_wait=1.0,
             retry_wait=sc.RETRY_WAIT,
         )
+        if result.is_success:
+            return result
+        # 邦手等级页「返回」可能先到邦手 hub 页（未建档画面）：点通用返回按钮退到上一级再识别
+        back = self.round_by_find_and_click_area(
+            screen, '画面-通用', '返回',
+            pre_delay=0.2, success_wait=1.2,
+        )
+        if back.is_success:
+            return self.round_retry('已点击返回', wait=1.0)
+        return result
 
     @node_from(from_name='检查集训收益', status='收益未满')
     @node_from(from_name='返回快捷手册', status='已在快捷手册')
@@ -443,6 +472,23 @@ class BangshouTrainingApp(ZApplication):
 
         # 1.5 「每日速通详情」弹窗（点击页面「每日速通」后弹出）：需再点弹窗右下角「每日速通」执行
         if any(kw in joined for kw in sc.KEYWORDS_RUSH_DIALOG):
+            claimed = self._rush_claimed or any(kw in joined for kw in sc.KEYWORDS_RUSH_CLAIMED)
+            if claimed:
+                # 弹窗提示「今日已领取全部速通奖励」：撤销弹窗后判定完成
+                self._rush_claimed = True
+                self._rush_close_count += 1
+                if self._rush_close_count <= 2:
+                    log.info('每日速通详情提示已领取全部速通奖励，按 ESC 关闭弹窗')
+                    self.ctx.controller.btn_press('esc', 0.05)
+                    return self.round_retry('关闭已领取的详情弹窗', wait=sc.RETRY_WAIT)
+                x_item = next(
+                    (it for it in items if it.data.strip().upper() == 'X'), None
+                )
+                if x_item is not None:
+                    self.ctx.controller.click(x_item.center)
+                    return self.round_retry('点击 X 关闭已领取的详情弹窗', wait=sc.RETRY_WAIT)
+                return self.round_fail('每日速通已领取但无法关闭详情弹窗')
+
             since_click = now - self._rush_dialog_clicked_at
             if self._rush_dialog_click_count >= 3 and since_click > 3.0:
                 path = self.save_screenshot(prefix='rush_dialog')
@@ -459,6 +505,11 @@ class BangshouTrainingApp(ZApplication):
             self._rush_dialog_clicked_at = now
             log.info(f'点击每日速通详情弹窗「每日速通」：({point.x}, {point.y})')
             return self.round_retry('已点击详情弹窗每日速通', wait=sc.WAIT_CLICK_CLAIM)
+
+        # 详情弹窗已关闭且此前确认过「已领取全部速通奖励」→ 速通完成
+        if self._rush_claimed:
+            log.info('每日速通详情已确认今日领取完毕，判定速通完成')
+            return self.round_success('每日速通完成', wait=0.5)
 
         on_rush_page = sc.KEYWORD_DAILY_RUSH in joined or '开始测试' in joined
 
