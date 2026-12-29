@@ -32,3 +32,7 @@ bangshou_training/
 
 - automation：模拟鼠标点击游戏界面
 - ocr：本地 OCR 识别界面文字
+
+## 开发与调试
+
+见 [docs/DEV_GUIDE.md](docs/DEV_GUIDE.md)，调试脚本 `scripts/zzzdev.py`（后端截图 / OCR / 触发运行，无需手动截图）。
