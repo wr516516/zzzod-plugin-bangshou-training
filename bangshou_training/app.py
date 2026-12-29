@@ -59,6 +59,7 @@ class BangshouTrainingApp(ZApplication):
         self._daily_rush_clicked: bool = False
         self._daily_rush_clicked_at: float = 0.0
         self._daily_rush_click_count: int = 0
+        self._rush_popup_dismissed: bool = False
         self._rush_fallback_click_count: int = 0
 
     def handle_init(self) -> None:
@@ -83,6 +84,7 @@ class BangshouTrainingApp(ZApplication):
         self._daily_rush_clicked = False
         self._daily_rush_clicked_at = 0.0
         self._daily_rush_click_count = 0
+        self._rush_popup_dismissed = False
         self._rush_fallback_click_count = 0
 
     # ─── OCR 小工具 ──────────────────────────────────────────
@@ -384,6 +386,7 @@ class BangshouTrainingApp(ZApplication):
             point = self._find_text_center(screen, sc.KEYWORD_DAILY_RUSH, None, percent=0.75)
         if point is None:
             return self.round_retry('未识别到「每日速通」按钮', wait=sc.RETRY_WAIT)
+        log.info(f'点击每日速通：{point}')
         self.ctx.controller.click(point)
         self._daily_rush_clicked = True
         self._daily_rush_clicked_at = time.time()
@@ -397,42 +400,67 @@ class BangshouTrainingApp(ZApplication):
         now = time.time()
         elapsed = now - self._daily_rush_clicked_at
 
-        # 1. 「获得」/确认弹窗：点确认
-        dismissed = self._try_dismiss_popup(screen)
-        if dismissed is not None:
-            log.info(f'关闭高压速通弹窗：{dismissed}')
-            return self.round_retry(f'已点击{dismissed}', wait=sc.WAIT_POPUP)
+        # 单次 OCR 复用：全屏文字列表
+        items = self._ocr_list(screen)
+        texts = [it.data for it in items]
+        joined = ' '.join(texts)
+        log.info(f'每日速通后画面 OCR：{texts}')
 
-        # 2. 高压测试页：「每日速通」按钮仍可见时，看「今日未速通」徽标是否消失
-        rush_point = self._find_text_center(screen, sc.KEYWORD_DAILY_RUSH, sc.RUSH_BUTTON_AREA, percent=0.75)
-        if rush_point is not None:
-            rush_texts = self._ocr_texts(screen, sc.RUSH_BUTTON_AREA)
-            pending = self._find_text_center(screen, sc.KEYWORD_RUSH_PENDING, sc.RUSH_BUTTON_AREA, percent=0.75)
-            log.info(f'每日速通区域 OCR：{rush_texts}')
-            if pending is None:
-                return self.round_success('每日速通完成', wait=0.5)
+        # 1. 「获得」/确认弹窗：点确认
+        for word in sc.POPUP_DISMISS_KEYWORDS:
+            hit = None
+            for it in items:
+                if str_utils.find_by_lcs(word, it.data, percent=0.75):
+                    hit = it
+                    break
+            if hit is not None:
+                if word == '点击空白处':
+                    self.ctx.controller.click(sc.POPUP_BLANK_POINT)
+                else:
+                    self.ctx.controller.click(hit.center)
+                self._rush_popup_dismissed = True
+                log.info(f'关闭高压速通弹窗：{word} @ {hit.center}')
+                return self.round_retry(f'已点击{word}', wait=sc.WAIT_POPUP)
+
+        on_rush_page = sc.KEYWORD_DAILY_RUSH in joined
+        pending = sc.KEYWORD_RUSH_PENDING in joined
+
+        # 2. 高压测试页：底部有「每日速通」按钮
+        if on_rush_page:
+            if not pending:
+                # 徽标消失才算完成；没点过任何弹窗时至少等 3 秒，避免页面过渡期误判
+                if self._rush_popup_dismissed or elapsed >= 3.0:
+                    return self.round_success('每日速通完成', wait=0.5)
+                return self.round_retry('等待每日速通处理', wait=sc.RETRY_WAIT)
             if elapsed < 3.0:
                 return self.round_retry('等待每日速通处理', wait=sc.RETRY_WAIT)
             if self._daily_rush_click_count < 3 and elapsed > 6.0:
-                self.ctx.controller.click(rush_point)
-                self._daily_rush_click_count += 1
-                self._daily_rush_clicked_at = now
-                return self.round_retry('重新点击每日速通', wait=sc.WAIT_CLICK_CLAIM)
-            if elapsed > 25:
+                point = self._find_text_center(screen, sc.KEYWORD_DAILY_RUSH, sc.RUSH_BUTTON_AREA, percent=0.8)
+                if point is not None:
+                    log.info(f'再次点击每日速通：{point}')
+                    self.ctx.controller.click(point)
+                    self._daily_rush_click_count += 1
+                    self._daily_rush_clicked_at = now
+                    return self.round_retry('重新点击每日速通', wait=sc.WAIT_CLICK_CLAIM)
+            if elapsed > 30:
                 return self.round_fail('点击每日速通后仍显示「今日未速通」')
             return self.round_retry('等待每日速通结果', wait=sc.RETRY_WAIT)
 
-        # 3. 不在高压测试页且无弹窗：可能已自动退回目标页，或处于过渡/结算画面
-        texts = self._ocr_texts(screen)
-        if any(
-            str_utils.find_by_lcs(kw, t, percent=0.75)
-            for kw in (sc.KEYWORD_TARGET_RESEARCH_TAB, sc.KEYWORD_HIGH_RUSHED)
-            for t in texts
-        ):
-            return self.round_success('每日速通完成', wait=0.5)
+        # 3. 已回到快捷手册-目标（左侧「研究历程」页签可见）：用卡片计数判定
+        if sc.KEYWORD_TARGET_RESEARCH_TAB in joined:
+            if sc.KEYWORD_HIGH_RUSHED in joined and '1/1' in joined:
+                return self.round_success('每日速通完成', wait=0.5)
+            if elapsed > 4.0:
+                log.warning('已回到目标页但高压测试仍未速通（今日已速通 0/1）')
+                return self.round_fail('每日速通未生效，已回到目标页')
+            return self.round_retry('等待每日速通结果', wait=sc.RETRY_WAIT)
 
-        if elapsed < 2.0:
+        # 4. 未知画面：先等 3.5 秒（可能仍在动画/过渡），保存截图便于排查，再兜底点空白
+        if elapsed < 3.5:
             return self.round_retry('等待每日速通画面', wait=sc.RETRY_WAIT)
+        if self._rush_fallback_click_count == 0:
+            path = self.save_screenshot(prefix='rush_unknown')
+            log.warning(f'每日速通后未识别画面，已保存截图：{path}')
         if self._rush_fallback_click_count < 3:
             self._rush_fallback_click_count += 1
             self.ctx.controller.click(sc.POPUP_BLANK_POINT)
