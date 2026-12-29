@@ -4,13 +4,15 @@
   "version": "0.2.8",
   "versionCode": 10,
   "author": {
-    "name": "本地开发"
+    "name": "wr516516",
+    "url": "https://github.com/wr516516"
   },
   "summary": "自动打开快捷手册-目标，检查「集训效率」卡片；集训收益已满时进入「邦手」等级页点「领取收益」并点弹窗「确认」，随后检查「高压测试」卡片：今日未速通时进入高压测试页点「每日速通」并关闭获得弹窗，最后返回大世界。",
   "risk": [
     "automation",
     "ocr"
   ],
+  "homepage": "https://github.com/wr516516/zzzod-plugin-bangshou-training",
   "compatibility": {
     "minAppVersion": "2.0.0",
     "minCoreApiVersion": 1,
