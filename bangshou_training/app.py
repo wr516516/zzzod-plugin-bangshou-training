@@ -1,0 +1,286 @@
+"""集训收益领取。
+
+流程：
+1. 回到大世界 → 快捷手册-目标 → 检查「集训效率」卡片是否显示「集训收益已满」
+2. 已满：点卡片底部「前往」→ 进入「邦手等级」页 → 点「领取收益」→ 关闭奖励弹窗
+3. 返回大世界
+
+收益未满时默认跳过（配置 claim_only_when_full），避免把没攒满的收益提前领走。
+"""
+
+from __future__ import annotations
+
+import time
+from typing import TYPE_CHECKING
+
+from one_dragon.base.geometry.point import Point
+from one_dragon.base.operation.operation_edge import node_from
+from one_dragon.base.operation.operation_node import operation_node
+from one_dragon.base.operation.operation_round_result import OperationRoundResult
+from one_dragon.utils import str_utils
+from one_dragon.utils.log_utils import log
+from zzz_od.application.zzz_application import ZApplication
+from zzz_od.operation.back_to_normal_world import BackToNormalWorld
+
+from . import const
+from . import screen as sc
+from .config import BangshouTrainingConfig
+
+if TYPE_CHECKING:
+    from numpy import ndarray
+
+    from zzz_od.context.zzz_context import ZContext
+
+
+class BangshouTrainingApp(ZApplication):
+    """自动领取集训收益（快捷手册-目标 → 邦手等级 → 领取收益）。"""
+
+    def __init__(self, ctx: ZContext, instance_idx: int | None = None, group_id: str | None = None) -> None:
+        ZApplication.__init__(
+            self,
+            ctx=ctx,
+            app_id=const.APP_ID,
+            op_name=const.APP_NAME,
+        )
+        self._instance_idx: int | None = instance_idx
+        self._group_id: str | None = group_id
+        self.config: BangshouTrainingConfig | None = None
+        # 领取流程状态
+        self._claim_clicked: bool = False
+        self._claim_clicked_at: float = 0.0
+        self._claim_click_count: int = 0
+        self._fallback_click_count: int = 0
+        self._research_tab_clicks: int = 0
+
+    def handle_init(self) -> None:
+        ZApplication.handle_init(self)
+        idx = self._instance_idx if self._instance_idx is not None else self.ctx.current_instance_idx
+        from one_dragon.base.operation.application import application_const
+        group_id = self._group_id or application_const.DEFAULT_GROUP_ID
+        if self.config is None:
+            self.config = self.ctx.run_context.get_config(
+                app_id=const.APP_ID,
+                instance_idx=idx,
+                group_id=group_id,
+            )
+        self._reset_claim_state()
+
+    def _reset_claim_state(self) -> None:
+        self._claim_clicked = False
+        self._claim_clicked_at = 0.0
+        self._claim_click_count = 0
+        self._fallback_click_count = 0
+        self._research_tab_clicks = 0
+
+    # ─── OCR 小工具 ──────────────────────────────────────────
+
+    def _ocr_list(self, screen: ndarray, rect=None) -> list:
+        return self.ctx.ocr_service.get_ocr_result_list(
+            screen, rect=rect, crop_first=rect is not None,
+        )
+
+    def _ocr_texts(self, screen: ndarray, rect=None) -> list[str]:
+        return [item.data for item in self._ocr_list(screen, rect)]
+
+    def _find_text_center(self, screen: ndarray, keyword: str, rect=None,
+                          percent: float = 0.7) -> Point | None:
+        for item in self._ocr_list(screen, rect):
+            if str_utils.find_by_lcs(keyword, item.data, percent=percent):
+                return item.center
+        return None
+
+    def _try_dismiss_popup(self, screen: ndarray) -> str | None:
+        """领取后出现确认/结算弹窗时点掉它，返回命中的关键词。"""
+        for word in sc.POPUP_DISMISS_KEYWORDS:
+            point = self._find_text_center(screen, word, None, percent=0.75)
+            if point is None:
+                continue
+            if word == '点击空白处':
+                self.ctx.controller.click(sc.POPUP_BLANK_POINT)
+            else:
+                self.ctx.controller.click(point)
+            return word
+        return None
+
+    def _claim_only_when_full(self) -> bool:
+        if self.config is not None:
+            return self.config.claim_only_when_full
+        return True
+
+    def _is_level_screen_by_ocr(self, screen: ndarray) -> bool:
+        """不依赖画面匹配，用邦手等级页的专属文案兜底判断。"""
+        if self._find_text_center(screen, sc.KEYWORD_BS_CLAIM, sc.BS_CLAIM_AREA, percent=0.7) is not None:
+            return True
+        if self._find_text_center(screen, sc.KEYWORD_BS_FULL, sc.BS_FULL_BADGE_AREA, percent=0.7) is not None:
+            return True
+        return self._find_text_center(screen, sc.KEYWORD_BS_GO_GET, sc.BS_GO_GET_AREA, percent=0.7) is not None
+
+    # ─── 节点 ─────────────────────────────────────────────────
+
+    @operation_node(name='识别初始画面', is_start_node=True)
+    def check_initial(self) -> OperationRoundResult:
+        self._reset_claim_state()
+        screen = self.last_screenshot
+        if screen is not None:
+            current = self.check_and_update_current_screen(
+                screen, screen_name_list=[sc.SCREEN_NAME_LEVEL]
+            )
+            if current == sc.SCREEN_NAME_LEVEL:
+                log.info('当前已在邦手等级页，直接领取')
+                return self.round_success('已在邦手等级')
+
+        op = BackToNormalWorld(self.ctx, ensure_normal_world=True)
+        result = op.execute()
+        if result.success:
+            return self.round_success('已回到大世界')
+        return self.round_fail(status=str(result.status))
+
+    @node_from(from_name='识别初始画面', status='已回到大世界')
+    @operation_node(name='打开快捷手册-目标', node_max_retry_times=30)
+    def open_compendium_target(self) -> OperationRoundResult:
+        return self.round_by_goto_screen(
+            screen_name=sc.SCREEN_NAME_COMPENDIUM_TARGET,
+            success_wait=1.0,
+            retry_wait=sc.RETRY_WAIT,
+        )
+
+    @node_from(from_name='打开快捷手册-目标')
+    @operation_node(name='检查集训收益', node_max_retry_times=5)
+    def check_income(self) -> OperationRoundResult:
+        screen = self.last_screenshot
+        if screen is None:
+            return self.round_retry('截图失败', wait=sc.RETRY_WAIT)
+
+        texts = self._ocr_texts(screen, sc.TARGET_CARD_RECT)
+        log.info(f'集训卡片 OCR：{texts}')
+        card_visible = any(
+            any(str_utils.find_by_lcs(kw, t, percent=0.7) for kw in sc.KEYWORDS_TARGET_CARD)
+            for t in texts
+        )
+        if not card_visible and self._research_tab_clicks < 2:
+            # 目标页可能停留在左侧「布连邦」页签，切回「研究历程」再检查
+            tab_point = self._find_text_center(screen, sc.KEYWORD_RESEARCH_TAB, None, percent=0.7)
+            if tab_point is not None:
+                self._research_tab_clicks += 1
+                self.ctx.controller.click(tab_point)
+                return self.round_retry('切换到研究历程页签', wait=1.0)
+
+        is_full = self._find_text_center(
+            screen, sc.KEYWORD_INCOME_FULL, sc.TARGET_CARD_RECT, percent=0.7
+        ) is not None
+        if is_full:
+            return self.round_success('收益已满')
+
+        if self._claim_only_when_full():
+            log.info('集训收益未满，跳过本次领取')
+            return self.round_success('收益未满')
+        return self.round_success('前往领取')
+
+    @node_from(from_name='检查集训收益', status='收益已满')
+    @node_from(from_name='检查集训收益', status='前往领取')
+    @operation_node(name='点击集训前往', node_max_retry_times=5)
+    def click_training_go(self) -> OperationRoundResult:
+        screen = self.last_screenshot
+        point = self._find_text_center(
+            screen, sc.KEYWORD_GO, sc.TARGET_GO_BTN_RECT, percent=0.7
+        )
+        if point is None:
+            log.warning('未识别到集训卡片「前往」文字，使用标定坐标兜底')
+            point = sc.TARGET_GO_FALLBACK_POINT
+        self.ctx.controller.click(point)
+        return self.round_success('已点击前往', wait=sc.WAIT_CLICK_GO)
+
+    @node_from(from_name='点击集训前往')
+    @operation_node(name='等待邦手等级', node_max_retry_times=25)
+    def wait_level_screen(self) -> OperationRoundResult:
+        screen = self.last_screenshot
+        current = self.check_and_update_current_screen(
+            screen, screen_name_list=[sc.SCREEN_NAME_LEVEL]
+        )
+        if current == sc.SCREEN_NAME_LEVEL or self._is_level_screen_by_ocr(screen):
+            return self.round_success('已进入邦手等级', wait=0.5)
+
+        # 快捷手册的「前往」可能弹「是否立即传送?」通用确认框
+        result = self.round_by_find_and_click_area(
+            screen, '快捷手册', '传送确认',
+            pre_delay=0.2, success_wait=1.2,
+        )
+        if result.is_success:
+            return self.round_retry('已点击传送确认', wait=1.2)
+
+        return self.round_retry(f'等待进入邦手等级({current})', wait=sc.RETRY_WAIT)
+
+    @node_from(from_name='识别初始画面', status='已在邦手等级')
+    @node_from(from_name='等待邦手等级', status='已进入邦手等级')
+    @operation_node(name='领取收益', node_max_retry_times=15)
+    def claim_income(self) -> OperationRoundResult:
+        screen = self.last_screenshot
+        now = time.time()
+
+        # 1. 领取后若出现确认/结算弹窗，先点掉
+        if self._claim_clicked:
+            dismissed = self._try_dismiss_popup(screen)
+            if dismissed is not None:
+                log.info(f'关闭领取弹窗：{dismissed}')
+                return self.round_retry(f'已点击{dismissed}', wait=1.0)
+
+        current = self.check_and_update_current_screen(
+            screen, screen_name_list=[sc.SCREEN_NAME_LEVEL]
+        )
+        claim_point = self._find_text_center(
+            screen, sc.KEYWORD_BS_CLAIM, sc.BS_CLAIM_AREA, percent=0.7
+        )
+        full = self._find_text_center(
+            screen, sc.KEYWORD_BS_FULL, sc.BS_FULL_BADGE_AREA, percent=0.7
+        ) is not None
+        on_level = (current == sc.SCREEN_NAME_LEVEL or claim_point is not None
+                    or full or self._is_level_screen_by_ocr(screen))
+
+        if on_level:
+            full_texts = self._ocr_texts(screen, sc.BS_FULL_BADGE_AREA)
+
+            if not self._claim_clicked:
+                if not full and claim_point is None:
+                    log.info(f'邦手等级页没有可领取的收益，徽标 OCR：{full_texts}')
+                    return self.round_success('无可领取', wait=0.5)
+                point = claim_point if claim_point is not None else sc.BS_CLAIM_AREA.center
+                self.ctx.controller.click(point)
+                self._claim_clicked = True
+                self._claim_clicked_at = now
+                self._claim_click_count += 1
+                return self.round_retry('已点击领取收益', wait=sc.WAIT_CLICK_CLAIM)
+
+            # 已点过领取：徽标消失说明领取成功
+            if not full:
+                return self.round_success('领取成功', wait=1.0)
+
+            elapsed = now - self._claim_clicked_at
+            if elapsed > 12:
+                return self.round_fail('领取收益后仍显示「集训收益已满」')
+            if self._claim_click_count < 3 and elapsed > 4:
+                point = claim_point if claim_point is not None else sc.BS_CLAIM_AREA.center
+                self.ctx.controller.click(point)
+                self._claim_click_count += 1
+                self._claim_clicked_at = now
+                return self.round_retry('重新点击领取收益', wait=sc.WAIT_CLICK_CLAIM)
+            return self.round_retry('等待领取结果', wait=sc.RETRY_WAIT)
+
+        # 2. 已点过领取但画面不是邦手等级：可能是全屏获得奖励动画/过渡画面
+        if self._claim_clicked:
+            if now - self._claim_clicked_at < 2:
+                return self.round_retry('等待结算画面', wait=sc.RETRY_WAIT)
+            if self._fallback_click_count < 3:
+                self._fallback_click_count += 1
+                self.ctx.controller.click(sc.UNKNOWN_FALLBACK_POINT)
+                return self.round_retry('未识别画面，点击空白尝试关闭', wait=sc.RETRY_WAIT)
+            return self.round_fail(f'领取后出现未识别画面：{current}')
+
+        return self.round_retry(f'等待邦手等级画面({current})', wait=sc.RETRY_WAIT)
+
+    @node_from(from_name='检查集训收益', status='收益未满')
+    @node_from(from_name='领取收益', status='领取成功')
+    @node_from(from_name='领取收益', status='无可领取')
+    @operation_node(name='返回大世界', node_max_retry_times=3)
+    def back_to_world(self) -> OperationRoundResult:
+        op = BackToNormalWorld(self.ctx)
+        return self.round_by_op_result(op.execute())

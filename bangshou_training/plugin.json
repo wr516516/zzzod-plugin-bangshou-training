@@ -1,0 +1,19 @@
+{
+  "id": "bangshou_training",
+  "name": "集训收益领取",
+  "version": "0.1.0",
+  "versionCode": 1,
+  "author": {
+    "name": "本地开发"
+  },
+  "summary": "自动打开快捷手册-目标，检查「集训效率」卡片；集训收益已满时进入「邦手」等级页点击领取收益并关闭结算弹窗，随后返回大世界。默认收益未满时跳过，避免提前领走未攒满的收益。",
+  "risk": [
+    "automation",
+    "ocr"
+  ],
+  "compatibility": {
+    "minAppVersion": "2.0.0",
+    "minCoreApiVersion": 1,
+    "python": ">=3.11"
+  }
+}
